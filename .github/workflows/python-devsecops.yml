@@ -1,0 +1,85 @@
+name: Python DevSecOps Pipeline
+
+on:
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  security-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: 1. Secret Scan (Gitleaks)
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 2. SAST (Semgrep Python & OWASP)
+        run: |
+          pipx install semgrep
+          semgrep scan --config p/python --config p/owasp-top-ten --sarif --output semgrep.sarif || true
+
+      - name: 3. SCA & Dockerfile Scan (Trivy FS)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scanners: vuln,misconfig
+          format: sarif
+          output: trivy-fs.sarif
+          exit-code: "0"
+
+      - name: Upload Semgrep SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+
+      - name: Upload Trivy SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs.sarif
+
+  build-and-dast:
+    needs: security-checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: 4. Build Docker Image
+        run: docker build -t py-vuln-lab:${{ github.sha }} .
+
+      - name: 5. Container Image Scan (Trivy)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: image
+          image-ref: py-vuln-lab:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+
+      - name: 6. Run App & OWASP ZAP DAST
+        run: |
+          docker run -d --name pyapp -p 5000:5000 py-vuln-lab:${{ github.sha }}
+          for i in {1..15}; do
+            curl -sf http://127.0.0.1:5000/ && break
+            sleep 1
+          done
+          docker run --rm --network host \
+            -v $(pwd):/zap/wrk:rw \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://127.0.0.1:5000 -r zap-report.html -I || true
+
+      - name: Upload ZAP HTML Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-zap-report
+          path: zap-report.html
