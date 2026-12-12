@@ -25,7 +25,8 @@ jobs:
       - name: 2. SAST (Semgrep Python & OWASP)
         run: |
           pipx install semgrep
-          semgrep scan --config p/python --config p/owasp-top-ten --sarif --output semgrep.sarif || true
+          semgrep scan --config .semgrep/hardcoded-secrets.yml --config p/python --config p/owasp-top-ten --sarif --output semgrep.sarif || true
+          
 
       - name: 3. SCA & Dockerfile Scan (Trivy FS)
         uses: aquasecurity/trivy-action@master
